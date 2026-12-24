@@ -1,0 +1,91 @@
+name: Deploy original POINT TABLE to Google Apps Script
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: "Type DEPLOY to deploy the verified original POINT TABLE source"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sf-point-table-apps-script-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Validate and deploy original POINT TABLE
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Require explicit confirmation
+        shell: bash
+        run: |
+          if [[ "${{ inputs.confirm }}" != "DEPLOY" ]]; then
+            echo "::error::Confirmation must be exactly DEPLOY."
+            exit 1
+          fi
+
+      - name: Validate project configuration and source file set
+        shell: bash
+        run: |
+          node -e '
+            const fs = require("fs");
+            const c = JSON.parse(fs.readFileSync(".clasp.json", "utf8"));
+            const expected = "1jZ05nZz098Qgu7h0u0ZIBJkhFegCAjD8jje2ta5X_SvBWrS9Ei0Dtb9a";
+            if (c.scriptId !== expected || c.rootDir !== "src") {
+              throw new Error("Unexpected Apps Script project ID or rootDir.");
+            }
+            JSON.parse(fs.readFileSync("src/appsscript.json", "utf8"));
+          '
+          expected="$(printf '%s\n' \
+            "src/Untitled.js" \
+            "src/appsscript.json" \
+            "src/control.gs.js" \
+            "src/gemini.js" \
+            "src/helpers.js" \
+            "src/main2.js" \
+            "src/main3.js" \
+            "src/main4.js" \
+            "src/test.js" | sort)"
+          actual="$(find src -maxdepth 1 -type f -printf '%p\n' | sort)"
+          if [[ "$actual" != "$expected" ]]; then
+            echo "::error::The src directory does not contain exactly the nine approved original files."
+            echo "Actual files:"
+            printf '%s\n' "$actual"
+            exit 1
+          fi
+          for file in src/*.js; do
+            node --check "$file"
+          done
+
+      - name: Check deployment credential
+        shell: bash
+        env:
+          CLASPRC_JSON: ${{ secrets.CLASPRC_JSON }}
+        run: |
+          if [[ -z "$CLASPRC_JSON" ]]; then
+            echo "::error::Missing repository secret CLASPRC_JSON."
+            exit 1
+          fi
+          printf '%s' "$CLASPRC_JSON" | python -m json.tool >/dev/null
+          install -m 600 /dev/null "$HOME/.clasprc.json"
+          printf '%s' "$CLASPRC_JSON" > "$HOME/.clasprc.json"
+
+      - name: Install clasp
+        run: npm install --global @google/clasp
+
+      - name: Push approved source to existing Apps Script project
+        working-directory: .
+        run: clasp push --force
+
+      - name: Remove temporary credentials
+        if: always()
+        run: rm -f "$HOME/.clasprc.json"
